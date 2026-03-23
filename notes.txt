@@ -1,0 +1,220 @@
+
+I have found a new dataset that can be more useful than the previous one in terms of what we are trying to predict... 
+
+Here is the link to that dataset: https://www.kaggle.com/datasets/anshika1011/social-media-usage-and-mental-health-dataset?resource=download
+
+Here are some notes from DeepSeek to get started... 
+
+import pandas as pd
+
+#=========================================== * * * ===================================
+# Step 2: Load and Explore Dataset
+#=========================================== * * * ===================================
+
+df = pd.read_csv('../cleaned_data-2.csv')
+print(df.shape)
+print(df.head())
+print(df.info())
+
+#=========================================== * * * ===================================
+# Step 3: Data Preprocessing
+#=========================================== * * * ===================================
+'''
+
+Select features and target. For this example, we'll predict a continuous wellbeing_score (0–100). If not present, choose an appropriate health-related column.
+
+'''
+
+# Example feature columns (adjust to actual column names)
+feature_cols = ['likes', 'comments', 'shares', 'posting_frequency', 'time_spent',
+                'age', 'followers', 'following', 'engagement_rate']
+target_col = 'wellbeing_score'
+
+# Drop rows with missing target
+df = df.dropna(subset=[target_col])
+
+# Separate features and target
+X = df[feature_cols].copy()
+y = df[target_col].copy()
+
+# Handle missing values (simple imputation with median)
+X = X.fillna(X.median())
+
+# Encode categorical features if any (e.g., gender)
+if 'gender' in X.columns:
+    X['gender'] = LabelEncoder().fit_transform(X['gender'])
+
+# Train/val/test split (70/15/15)
+X_temp, X_test, y_temp, y_test = train_test_split(X, y, test_size=0.15, random_state=42)
+X_train, X_val, y_train, y_val = train_test_split(X_temp, y_temp, test_size=0.1765, random_state=42)  # 0.1765*0.85≈0.15
+
+# Scale features
+scaler = StandardScaler()
+X_train_scaled = scaler.fit_transform(X_train)
+X_val_scaled = scaler.transform(X_val)
+X_test_scaled = scaler.transform(X_test)
+
+# Convert to PyTorch tensors
+X_train_t = torch.tensor(X_train_scaled, dtype=torch.float32)
+y_train_t = torch.tensor(y_train.values, dtype=torch.float32).view(-1,1)
+X_val_t = torch.tensor(X_val_scaled, dtype=torch.float32)
+y_val_t = torch.tensor(y_val.values, dtype=torch.float32).view(-1,1)
+X_test_t = torch.tensor(X_test_scaled, dtype=torch.float32)
+y_test_t = torch.tensor(y_test.values, dtype=torch.float32).view(-1,1)
+
+#=========================================== * * * ===================================
+# Step 4: Create PyTorch Dataset & DataLoader
+#=========================================== * * * ===================================
+
+class SocialMediaDataset(Dataset):
+    def __init__(self, X, y):
+        self.X = X
+        self.y = y
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, idx):
+        return self.X[idx], self.y[idx]
+
+train_dataset = SocialMediaDataset(X_train_t, y_train_t)
+val_dataset = SocialMediaDataset(X_val_t, y_val_t)
+test_dataset = SocialMediaDataset(X_test_t, y_test_t)
+
+train_loader = DataLoader(train_dataset, batch_size=64, shuffle=True)
+val_loader = DataLoader(val_dataset, batch_size=64, shuffle=False)
+test_loader = DataLoader(test_dataset, batch_size=64, shuffle=False)
+
+#=========================================== * * * ===================================
+#Step 5: Define Neural Network Model
+#=========================================== * * * ===================================
+
+
+class HealthPredictor(nn.Module):
+    def __init__(self, input_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, 128),
+            nn.ReLU(),
+            nn.Dropout(0.2),
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Dropout(0.2),
+            nn.Linear(64, 32),
+            nn.ReLU(),
+            nn.Linear(32, 1)
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+input_dim = X_train_t.shape[1]
+model = HealthPredictor(input_dim)
+criterion = nn.MSELoss()  # for regression
+optimizer = optim.Adam(model.parameters(), lr=0.001)
+
+
+#=========================================== * * * ===================================
+# Step 6: Training & Validation Loop
+#=========================================== * * * ===================================
+
+num_epochs = 50
+train_losses = []
+val_losses = []
+
+for epoch in range(num_epochs):
+    model.train()
+    train_loss = 0.0
+    for X_batch, y_batch in train_loader:
+        optimizer.zero_grad()
+        outputs = model(X_batch)
+        loss = criterion(outputs, y_batch)
+        loss.backward()
+        optimizer.step()
+        train_loss += loss.item() * X_batch.size(0)
+
+    train_loss /= len(train_loader.dataset)
+    train_losses.append(train_loss)
+
+    # Validation
+    model.eval()
+    val_loss = 0.0
+    with torch.no_grad():
+        for X_batch, y_batch in val_loader:
+            outputs = model(X_batch)
+            loss = criterion(outputs, y_batch)
+            val_loss += loss.item() * X_batch.size(0)
+    val_loss /= len(val_loader.dataset)
+    val_losses.append(val_loss)
+
+    print(f"Epoch {epoch+1}/{num_epochs} - Train Loss: {train_loss:.4f} - Val Loss: {val_loss:.4f}")
+
+#=========================================== * * * ===================================
+# Step 7: Evaluate on Test Set
+#=========================================== * * * ===================================
+
+model.eval()
+test_loss = 0.0
+with torch.no_grad():
+    for X_batch, y_batch in test_loader:
+        outputs = model(X_batch)
+        loss = criterion(outputs, y_batch)
+        test_loss += loss.item() * X_batch.size(0)
+test_loss /= len(test_loader.dataset)
+print(f"Test Loss (MSE): {test_loss:.4f}")
+
+# Optional: Compute R² score
+from sklearn.metrics import r2_score
+y_pred = []
+y_true = []
+with torch.no_grad():
+    for X_batch, y_batch in test_loader:
+        outputs = model(X_batch)
+        y_pred.extend(outputs.numpy().flatten())
+        y_true.extend(y_batch.numpy().flatten())
+r2 = r2_score(y_true, y_pred)
+print(f"Test R² Score: {r2:.4f}")
+
+
+#=========================================== * * * ===================================
+#Step 8: Graphical Representation of Benefits & Risks of Instagram
+#=========================================== * * * ===================================
+''' 
+We'll create two plots:
+
+Benefits: Show correlations between positive usage patterns (e.g., moderate engagement, meaningful interactions) and wellbeing.
+Risks: Show correlations between problematic usage (e.g., high time_spent, low engagement quality) and anxiety or reduced wellbeing.
+
+'''
+
+# Assuming we have columns: time_spent, engagement_rate, wellbeing_score, anxiety_level
+# Benefits: moderate time_spent and high engagement_rate -> higher wellbeing
+# Risks: high time_spent and low engagement_rate -> higher anxiety
+
+plt.figure(figsize=(12,5))
+
+# Benefit: Scatter plot of time_spent vs wellbeing, colored by engagement_rate
+plt.subplot(1,2,1)
+sc = plt.scatter(df['time_spent'], df['wellbeing_score'], c=df['engagement_rate'], cmap='viridis', alpha=0.6)
+plt.colorbar(sc, label='Engagement Rate')
+plt.xlabel('Time Spent (minutes/day)')
+plt.ylabel('Wellbeing Score')
+plt.title('Benefits: Moderate Time + High Engagement\n→ Better Wellbeing')
+plt.grid(True, alpha=0.3)
+
+# Risk: Scatter plot of time_spent vs anxiety_level, colored by posting_frequency
+plt.subplot(1,2,2)
+sc2 = plt.scatter(df['time_spent'], df['anxiety_level'], c=df['posting_frequency'], cmap='plasma', alpha=0.6)
+plt.colorbar(sc2, label='Posting Frequency')
+plt.xlabel('Time Spent (minutes/day)')
+plt.ylabel('Anxiety Level')
+plt.title('Risks: Excessive Time + High Posting\n→ Increased Anxiety')
+plt.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+
+
+
+
